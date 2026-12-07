@@ -90,6 +90,32 @@ class PrometheusExporterMiddlewareTest < Minitest::Test
     assert_invalid_headers_response
   end
 
+  def test_amzn_trace_id_without_root_epoch
+    configure_middleware
+    header 'X-Amzn-Trace-Id', "Self=abc"
+    assert_invalid_headers_response
+  end
+
+  def test_amzn_trace_id_with_non_hex_epoch
+    configure_middleware
+    header 'X-Amzn-Trace-Id', "Root=1-zzzz-abc123"
+    assert_invalid_headers_response
+  end
+
+  def test_metrics_failure_does_not_break_response
+    failing_client = Object.new
+    def failing_client.send_json(_args)
+      raise IOError, "exporter down"
+    end
+    @app = PrometheusExporter::Middleware.new(inner_app, client: failing_client, instrument: false)
+
+    _out, err = capture_io { get '/' }
+
+    assert last_response.ok?
+    assert_equal "OK", last_response.body
+    assert_match(/non_critical_dependency_failed dependency=prometheus_exporter/, err)
+  end
+
   def test_redis_5_call_patching
     RedisValidationMiddleware.reset!
     configure_middleware

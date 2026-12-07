@@ -43,20 +43,24 @@ class PrometheusExporter::Middleware
 
     result
   ensure
-    status = (result && result[0]) || -1
-    obj = {
-      type: "web",
-      timings: info,
-      queue_time: queue_time,
-      status: status,
-      default_labels: default_labels(env, result)
-    }
-    labels = custom_labels(env)
-    if labels
-      obj = obj.merge(custom_labels: labels)
-    end
+    begin
+      status = (result && result[0]) || -1
+      obj = {
+        type: "web",
+        timings: info,
+        queue_time: queue_time,
+        status: status,
+        default_labels: default_labels(env, result)
+      }
+      labels = custom_labels(env)
+      if labels
+        obj = obj.merge(custom_labels: labels)
+      end
 
-    @client.send_json(obj)
+      @client.send_json(obj)
+    rescue StandardError => e
+      warn "non_critical_dependency_failed dependency=prometheus_exporter detail=web_metrics_send_failed error=#{e.class}: #{e.message}"
+    end
   end
 
   def default_labels(env, result)
@@ -117,7 +121,8 @@ class PrometheusExporter::Middleware
     # get the content of the x-amzn-trace-id header
     # see also: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-request-tracing.html
     value = env['HTTP_X_AMZN_TRACE_ID']
-    value&.split('Root=')&.last&.split('-')&.fetch(1)&.to_i(16)
+    epoch = value&.split('Root=')&.last&.split('-')&.[](1)
+    epoch.to_i(16) if epoch&.match?(/\A\h+\z/)
 
   end
 
