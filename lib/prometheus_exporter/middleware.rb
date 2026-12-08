@@ -59,7 +59,7 @@ class PrometheusExporter::Middleware
 
       @client.send_json(obj)
     rescue StandardError => e
-      warn "non_critical_dependency_failed dependency=prometheus_exporter detail=web_metrics_send_failed error=#{e.class}: #{e.message}"
+      report_non_critical_failure("web_metrics_send_failed", e)
     end
   end
 
@@ -91,6 +91,8 @@ class PrometheusExporter::Middleware
 
   # measures the queue time (= time between receiving the request in downstream
   # load balancer and starting request in ruby process)
+  # Fork-only hardening: upstream still has `fetch(1)` (open PRs #389/#390 fix parsing only).
+  # Rebasing onto upstream also changes the `controller` label, so keep this separate.
   def measure_queue_time(env)
     start_time = queue_start(env)
 
@@ -98,6 +100,14 @@ class PrometheusExporter::Middleware
 
     queue_time = request_start.to_f - start_time.to_f
     queue_time unless queue_time.negative?
+  rescue StandardError => e
+    report_non_critical_failure("queue_time_failed", e)
+    nil
+  end
+
+  # $stderr.puts, not Kernel#warn: warn prints nothing when $VERBOSE is nil
+  def report_non_critical_failure(detail, error)
+    $stderr.puts "non_critical_dependency_failed dependency=prometheus_exporter detail=#{detail} error=#{error.class}: #{error.message}"
   end
 
   # need to use CLOCK_REALTIME, as nginx/apache write this also out as the unix timestamp
