@@ -43,20 +43,24 @@ class PrometheusExporter::Middleware
 
     result
   ensure
-    status = (result && result[0]) || -1
-    obj = {
-      type: "web",
-      timings: info,
-      queue_time: queue_time,
-      status: status,
-      default_labels: default_labels(env, result)
-    }
-    labels = custom_labels(env)
-    if labels
-      obj = obj.merge(custom_labels: labels)
-    end
+    begin
+      status = (result && result[0]) || -1
+      obj = {
+        type: "web",
+        timings: info,
+        queue_time: queue_time,
+        status: status,
+        default_labels: default_labels(env, result)
+      }
+      labels = custom_labels(env)
+      if labels
+        obj = obj.merge(custom_labels: labels)
+      end
 
-    @client.send_json(obj)
+      @client.send_json(obj)
+    rescue StandardError => e
+      report_non_critical_failure("web_metrics_send_failed", e)
+    end
   end
 
   def default_labels(env, result)
@@ -87,6 +91,8 @@ class PrometheusExporter::Middleware
 
   # measures the queue time (= time between receiving the request in downstream
   # load balancer and starting request in ruby process)
+  # Fork-only hardening: upstream still has `fetch(1)` (open PRs #389/#390 fix parsing only).
+  # Rebasing onto upstream also changes the `controller` label, so keep this separate.
   def measure_queue_time(env)
     start_time = queue_start(env)
 
@@ -94,6 +100,14 @@ class PrometheusExporter::Middleware
 
     queue_time = request_start.to_f - start_time.to_f
     queue_time unless queue_time.negative?
+  rescue StandardError => e
+    report_non_critical_failure("queue_time_failed", e)
+    nil
+  end
+
+  # $stderr.puts, not Kernel#warn: warn prints nothing when $VERBOSE is nil
+  def report_non_critical_failure(detail, error)
+    $stderr.puts "non_critical_dependency_failed dependency=prometheus_exporter detail=#{detail} error=#{error.class}: #{error.message}"
   end
 
   # need to use CLOCK_REALTIME, as nginx/apache write this also out as the unix timestamp
@@ -117,7 +131,8 @@ class PrometheusExporter::Middleware
     # get the content of the x-amzn-trace-id header
     # see also: https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-request-tracing.html
     value = env['HTTP_X_AMZN_TRACE_ID']
-    value&.split('Root=')&.last&.split('-')&.fetch(1)&.to_i(16)
+    epoch = value&.split('Root=')&.last&.split('-')&.[](1)
+    epoch.to_i(16) if epoch&.match?(/\A\h+\z/)
 
   end
 

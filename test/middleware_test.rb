@@ -90,6 +90,72 @@ class PrometheusExporterMiddlewareTest < Minitest::Test
     assert_invalid_headers_response
   end
 
+  def test_amzn_trace_id_without_root_epoch
+    configure_middleware
+    header 'X-Amzn-Trace-Id', "Self=abc"
+    assert_invalid_headers_response
+  end
+
+  def test_amzn_trace_id_with_non_hex_epoch
+    configure_middleware
+    header 'X-Amzn-Trace-Id', "Root=1-zzzz-abc123"
+    assert_invalid_headers_response
+  end
+
+  def test_metrics_failure_does_not_break_response
+    failing_client = Object.new
+    def failing_client.send_json(_args)
+      raise IOError, "exporter down"
+    end
+    @app = PrometheusExporter::Middleware.new(inner_app, client: failing_client, instrument: false)
+
+    _out, err = capture_io { get '/' }
+
+    assert last_response.ok?
+    assert_equal "OK", last_response.body
+    assert_match(/non_critical_dependency_failed dependency=prometheus_exporter/, err)
+  end
+
+  def test_metrics_failure_is_logged_when_verbose_is_nil
+    failing_client = Object.new
+    def failing_client.send_json(_args)
+      raise IOError, "exporter down"
+    end
+    @app = PrometheusExporter::Middleware.new(inner_app, client: failing_client, instrument: false)
+
+    verbose = $VERBOSE
+    $VERBOSE = nil
+    begin
+      _out, err = capture_io { get '/' }
+    ensure
+      $VERBOSE = verbose
+    end
+
+    assert_match(/non_critical_dependency_failed/, err)
+  end
+
+  def test_app_exception_is_not_masked_by_metrics_failure
+    failing_client = Object.new
+    def failing_client.send_json(_args)
+      raise IOError, "exporter down"
+    end
+    raising_app = Proc.new { |_env| raise ArgumentError, "app broke" }
+    @app = PrometheusExporter::Middleware.new(raising_app, client: failing_client, instrument: false)
+
+    capture_io do
+      assert_raises(ArgumentError) { get '/' }
+    end
+  end
+
+  def test_invalid_byte_sequence_in_queue_header_does_not_break_response
+    configure_middleware
+    header 'X-Request-Start', "t=\xFF\xFE".dup.force_encoding("UTF-8")
+    _out, err = capture_io { get '/' }
+
+    assert last_response.ok?
+    assert_match(/detail=queue_time_failed/, err)
+  end
+
   def test_redis_5_call_patching
     RedisValidationMiddleware.reset!
     configure_middleware
